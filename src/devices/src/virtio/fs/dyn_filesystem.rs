@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::filesystem::{
-    Context, DirEntry, Entry, Extensions, FileSystem, FsOptions, GetxattrReply, ListxattrReply,
-    OpenOptions, RemovemappingOne, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
+    Context, DirEntry, Entry, Extensions, FileSystem, FsOptions, GetxattrReply, IoctlReply,
+    ListxattrReply, OpenOptions, RemovemappingOne, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
 };
 use crate::virtio::bindings::{stat64, statvfs64, LINUX_ENOSYS};
 
@@ -517,6 +517,40 @@ pub trait DynFileSystem: Send + Sync {
         Err(io::Error::from_raw_os_error(LINUX_ENOSYS))
     }
 
+    /// Perform an ioctl, with the argument bytes the guest sent.
+    ///
+    /// `input` holds the `in_size` bytes that follow `IoctlIn` in a restricted
+    /// ioctl request (the `_IOW`/`_IOWR` argument). The default forwards to
+    /// [`ioctl`](Self::ioctl) and drops the bytes, so backends that only handle
+    /// argument-free commands need no change. The reply also carries the ioctl
+    /// return value, which `ioctl` cannot express.
+    #[allow(clippy::too_many_arguments)]
+    fn ioctl_with_input(
+        &self,
+        ctx: Context,
+        inode: u64,
+        handle: u64,
+        flags: u32,
+        cmd: u32,
+        arg: u64,
+        input: &[u8],
+        out_size: u32,
+        exit_code: &Arc<AtomicI32>,
+    ) -> io::Result<IoctlReply> {
+        self.ioctl(
+            ctx,
+            inode,
+            handle,
+            flags,
+            cmd,
+            arg,
+            input.len() as u32,
+            out_size,
+            exit_code,
+        )
+        .map(|data| IoctlReply { result: 0, data })
+    }
+
     /// Get file lock (not yet supported).
     fn getlk(&self) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(LINUX_ENOSYS))
@@ -978,6 +1012,24 @@ impl FileSystem for DynFileSystemAdapter {
     ) -> io::Result<Vec<u8>> {
         self.0.ioctl(
             ctx, inode, handle, flags, cmd, arg, in_size, out_size, exit_code,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ioctl_with_input(
+        &self,
+        ctx: Context,
+        inode: u64,
+        handle: u64,
+        flags: u32,
+        cmd: u32,
+        arg: u64,
+        input: &[u8],
+        out_size: u32,
+        exit_code: &Arc<AtomicI32>,
+    ) -> io::Result<IoctlReply> {
+        self.0.ioctl_with_input(
+            ctx, inode, handle, flags, cmd, arg, input, out_size, exit_code,
         )
     }
 

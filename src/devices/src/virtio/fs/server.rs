@@ -1242,23 +1242,39 @@ impl<F: FileSystem + Sync> Server<F> {
             out_size,
         } = r.read_obj().map_err(Error::DecodeMessage)?;
 
-        match self.fs.ioctl(
+        // A restricted ioctl carries its `in_size` argument bytes right after
+        // `IoctlIn`. Both sizes are guest-chosen, so bound them before allocating.
+        let payload_len = (in_header.len as usize)
+            .checked_sub(size_of::<InHeader>())
+            .and_then(|l| l.checked_sub(size_of::<IoctlIn>()))
+            .ok_or(Error::InvalidHeaderLength)?;
+        if in_size as usize > payload_len || out_size > MAX_BUFFER_SIZE {
+            return reply_error(
+                linux_error(io::Error::from_raw_os_error(libc::EINVAL)),
+                in_header.unique,
+                w,
+            );
+        }
+        let mut input = vec![0; in_size as usize];
+        r.read_exact(&mut input).map_err(Error::DecodeMessage)?;
+
+        match self.fs.ioctl_with_input(
             Context::from(in_header),
             in_header.nodeid.into(),
             fh.into(),
             flags,
             cmd,
             arg,
-            in_size,
+            &input,
             out_size,
             exit_code,
         ) {
-            Ok(data) => {
+            Ok(reply) => {
                 let out = IoctlOut {
-                    result: 0,
+                    result: reply.result,
                     ..Default::default()
                 };
-                reply_ok(Some(out), Some(&data), in_header.unique, w)
+                reply_ok(Some(out), Some(&reply.data), in_header.unique, w)
             }
             Err(e) => reply_error(e, in_header.unique, w),
         }
