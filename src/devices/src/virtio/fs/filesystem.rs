@@ -340,6 +340,16 @@ impl From<fuse::InHeader> for Context {
     }
 }
 
+/// Reply to an ioctl request.
+#[derive(Clone, Default, Debug)]
+pub struct IoctlReply {
+    /// Value the guest's `ioctl(2)` call returns. Must not be negative; report
+    /// failures as an `Err` instead.
+    pub result: i32,
+    /// Bytes copied back to the guest's argument (the `_IOR`/`_IOWR` data).
+    pub data: Vec<u8>,
+}
+
 /// Request extensions
 #[derive(Clone, Default, Debug)]
 pub struct Extensions {
@@ -1217,6 +1227,40 @@ pub trait FileSystem {
         exit_code: &Arc<AtomicI32>,
     ) -> io::Result<Vec<u8>> {
         Err(io::Error::from_raw_os_error(bindings::LINUX_ENOSYS))
+    }
+
+    /// Perform an ioctl, with the argument bytes the guest sent.
+    ///
+    /// `input` holds the `in_size` bytes that follow `IoctlIn` in a restricted
+    /// ioctl request (the `_IOW`/`_IOWR` argument). The default forwards to
+    /// [`ioctl`](Self::ioctl) and drops the bytes, so backends that only handle
+    /// argument-free commands need no change. The reply also carries the ioctl
+    /// return value, which `ioctl` cannot express.
+    #[allow(clippy::too_many_arguments)]
+    fn ioctl_with_input(
+        &self,
+        ctx: Context,
+        inode: Self::Inode,
+        handle: Self::Handle,
+        flags: u32,
+        cmd: u32,
+        arg: u64,
+        input: &[u8],
+        out_size: u32,
+        exit_code: &Arc<AtomicI32>,
+    ) -> io::Result<IoctlReply> {
+        self.ioctl(
+            ctx,
+            inode,
+            handle,
+            flags,
+            cmd,
+            arg,
+            input.len() as u32,
+            out_size,
+            exit_code,
+        )
+        .map(|data| IoctlReply { result: 0, data })
     }
 
     /// TODO: support this
